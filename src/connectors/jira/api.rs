@@ -5,7 +5,7 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{Issue, Source, StatusCategory};
+use crate::model::{Issue, Source, StatusCategory, Transition};
 
 /// Fields requested from `/rest/api/3/search/jql`; must match `Fields` below.
 pub const FIELDS: &str = "summary,status,priority,project,issuetype,description,updated";
@@ -44,10 +44,39 @@ pub struct Status {
     pub status_category: Option<CategoryKey>,
 }
 
+impl Status {
+    fn category(&self) -> StatusCategory {
+        match self.status_category.as_ref().map(|c| c.key.as_str()) {
+            Some("indeterminate") => StatusCategory::InProgress,
+            Some("done") => StatusCategory::Done,
+            _ => StatusCategory::Todo,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CategoryKey {
     /// `new`, `indeterminate` or `done`.
     pub key: String,
+}
+
+/// `/rest/api/3/issue/{key}/transitions`
+#[derive(Debug, Deserialize)]
+pub struct TransitionsResponse {
+    pub transitions: Vec<RawTransition>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawTransition {
+    pub id: String,
+    pub name: String,
+    pub to: Status,
+}
+
+impl From<RawTransition> for Transition {
+    fn from(raw: RawTransition) -> Self {
+        Self { id: raw.id, name: raw.name, status_category: raw.to.category(), status: raw.to.name }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,11 +106,7 @@ impl RawIssue {
             url: format!("{base_url}/browse/{}", self.key),
             key: self.key,
             title: self.fields.summary,
-            status_category: match self.fields.status.status_category.as_ref().map(|c| c.key.as_str()) {
-                Some("indeterminate") => StatusCategory::InProgress,
-                Some("done") => StatusCategory::Done,
-                _ => StatusCategory::Todo,
-            },
+            status_category: self.fields.status.category(),
             status: self.fields.status.name,
             priority: self.fields.priority.map(|p| p.name),
             project: self.fields.project.key,

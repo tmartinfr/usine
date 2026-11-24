@@ -1,10 +1,11 @@
 //! HTTP-level tests against a mock Jira server.
 
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{JiraClient, JiraConfig};
+use crate::model::{StatusCategory, Transition};
 
 fn client(server: &MockServer) -> JiraClient {
     JiraClient::new(&JiraConfig {
@@ -122,4 +123,64 @@ async fn surfaces_raw_body_when_not_json() {
     let message = err.to_string();
     assert!(message.contains("401"), "{message}");
     assert!(message.contains("Client must be authenticated"), "{message}");
+}
+
+#[tokio::test]
+async fn lists_transitions_with_their_target_status() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PAY-1/transitions"))
+        .and(header("authorization", AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "transitions": [
+                { "id": "21", "name": "Start work", "to": {
+                    "name": "In Progress", "statusCategory": { "key": "indeterminate" } } },
+                { "id": "31", "name": "Done", "to": { "name": "Done" } }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let transitions = client(&server).transitions("PAY-1").await.unwrap();
+
+    let transition = |id: &str, name: &str, status: &str, status_category| Transition {
+        id: id.into(),
+        name: name.into(),
+        status: status.into(),
+        status_category,
+    };
+    assert_eq!(
+        transitions,
+        [
+            transition("21", "Start work", "In Progress", StatusCategory::InProgress),
+            transition("31", "Done", "Done", StatusCategory::Todo),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn posts_the_chosen_transition() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PAY-1/transitions"))
+        .and(header("authorization", AUTH))
+        .and(body_json(json!({ "transition": { "id": "21" } })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PAY-2/transitions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["Transition id 99 is not valid for this issue."]
+        })))
+        .mount(&server)
+        .await;
+
+    client(&server).transition("PAY-1", "21").await.unwrap();
+    let err = client(&server).transition("PAY-2", "99").await.unwrap_err();
+
+    let message = err.to_string();
+    assert!(message.contains("Jira transition failed (400"), "{message}");
+    assert!(message.contains("not valid for this issue"), "{message}");
 }

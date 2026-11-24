@@ -9,7 +9,7 @@ use ratatui::style::Color;
 use ratatui::widgets::TableState;
 use usine::api_log::ApiLog;
 use usine::connectors::claude::{Conversation, Session};
-use usine::model::{Issue, MergeRequest};
+use usine::model::{Issue, MergeRequest, Transition};
 use usine::workflows::changes::{Change, finished_reviews, issue_changes, mr_changes};
 use usine::workflows::links::link;
 
@@ -53,6 +53,13 @@ impl Menu {
     fn new(mr: Box<MergeRequest>, conversations: Option<Vec<Conversation>>, row: usize) -> Self {
         Self { mr, conversations, table: TableState::default().with_selected(row) }
     }
+}
+
+/// Menu of the statuses the issue `key` can move to, opened by `m`.
+pub struct StatusMenu {
+    pub key: String,
+    pub transitions: Vec<Transition>,
+    pub table: TableState,
 }
 
 pub enum Content<T> {
@@ -141,6 +148,20 @@ fn move_selection(table: &mut TableState, len: usize, target: impl FnOnce(usize,
     table.select(Some(index as usize));
 }
 
+/// Moves the selection of a menu of `len` rows on j/k/g/G and the arrows;
+/// false for other keys.
+fn move_in_menu(table: &mut TableState, len: usize, code: KeyCode) -> bool {
+    let target: fn(usize, usize) -> isize = match code {
+        KeyCode::Char('j') | KeyCode::Down => |current, _| current as isize + 1,
+        KeyCode::Char('k') | KeyCode::Up => |current, _| current as isize - 1,
+        KeyCode::Char('g') | KeyCode::Home => |_, _| 0,
+        KeyCode::Char('G') | KeyCode::End => |_, len| len as isize - 1,
+        _ => return false,
+    };
+    move_selection(table, len, target);
+    true
+}
+
 /// Selects `found`, or keeps the current row within the `len` rows.
 fn select_or_clamp(table: &mut TableState, found: Option<usize>, len: usize) {
     let index = match len {
@@ -213,6 +234,10 @@ pub enum Action {
     StartClaude(Box<MergeRequest>, Option<String>),
     /// List the conversations to resume in the worktree of this MR.
     ListConversations(Box<MergeRequest>),
+    /// List the statuses this Jira issue can move to.
+    ListTransitions(String),
+    /// Move this Jira issue through this transition.
+    Transition(String, Transition),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +276,10 @@ pub enum Msg {
     ClaudeSessions(Vec<Session>),
     Preview { session: String, text: String },
     ReviewStarted { mr: String, result: Result<String, String> },
+    /// Statuses the issue `key` can move to.
+    Transitions { key: String, result: Result<Vec<Transition>, String> },
+    /// The issue `key` was moved through `to`, or not.
+    Transitioned { key: String, to: Transition, result: Result<(), String> },
     Notice(Notice),
 }
 
@@ -275,6 +304,8 @@ pub struct App {
     pub claude_sessions: Vec<Session>,
     /// Menu opened by `c`.
     pub menu: Option<Menu>,
+    /// Menu opened by `m`.
+    pub status_menu: Option<StatusMenu>,
     /// Issue shown by `v`, and how many lines its text is scrolled.
     pub viewing: Option<(Box<Issue>, u16)>,
     /// Last captured screen of the Claude sessions, by session name.
@@ -316,6 +347,7 @@ impl App {
             starting: Vec::new(),
             claude_sessions: Vec::new(),
             menu: None,
+            status_menu: None,
             viewing: None,
             previews: HashMap::new(),
             sorting: None,
@@ -436,6 +468,32 @@ impl App {
                     }
                 }
             }
+            Msg::Transitions { key, result } => match result {
+                Ok(transitions) if transitions.is_empty() => {
+                    self.message = Some(Notice::warning(format!("No status to move {key} to")));
+                }
+                Ok(transitions) => {
+                    let table = TableState::default().with_selected(0);
+                    self.status_menu = Some(StatusMenu { key, transitions, table });
+                }
+                Err(err) => {
+                    self.message = Some(Notice::error(format!("Cannot list the statuses of {key}: {err}")));
+                }
+            },
+            Msg::Transitioned { key, to, result } => match result {
+                Ok(()) => {
+                    self.message = Some(Notice::info(format!("{key} moved to {}", to.status)));
+                    // Updated here so that the next refresh does not notify it.
+                    if let Some(issue) = self.all_issues.iter_mut().find(|i| i.key == key) {
+                        issue.status = to.status;
+                        issue.status_category = to.status_category;
+                        self.reload_issues();
+                    }
+                }
+                Err(err) => {
+                    self.message = Some(Notice::error(format!("Cannot move {key} to {}: {err}", to.status)));
+                }
+            },
             Msg::Notice(notice) => self.message = Some(notice),
         }
         // New items, or review states for the R column.
@@ -456,14 +514,20 @@ impl App {
             return;
         }
         let selection = self.linked_selection();
+        self.reload_issues();
+        self.sort_panes();
+        self.relink(selection);
+    }
+
+    /// Shows the visible issues of `all_issues` unsorted, keeping the selected
+    /// issue selected.
+    fn reload_issues(&mut self) {
         let url = self.jira.selected().map(|i| i.url.clone());
         let issues = self.visible_issues();
         let found = url.and_then(|url| issues.iter().position(|i| i.url == url));
         let len = issues.len();
         self.jira.content = Content::Loaded(issues);
         select_or_clamp(&mut self.jira.table, found, len);
-        self.sort_panes();
-        self.relink(selection);
     }
 
     fn notify(&mut self, changes: Vec<Change>) {
@@ -492,6 +556,9 @@ impl App {
         }
         if self.menu.is_some() {
             return self.on_menu_key(key);
+        }
+        if self.status_menu.is_some() {
+            return self.on_status_menu_key(key);
         }
         if self.viewing.is_some() {
             return self.on_view_key(key);
@@ -556,6 +623,10 @@ impl App {
             KeyCode::Char('v') => match self.selected_issue() {
                 Some(issue) => self.viewing = Some((Box::new(issue.clone()), 0)),
                 None => self.message = Some(Notice::warning("Select a Jira issue to view it")),
+            },
+            KeyCode::Char('m') => match self.selected_issue() {
+                Some(issue) => return Action::ListTransitions(issue.key.clone()),
+                None => self.message = Some(Notice::warning("Select a Jira issue to change its status")),
             },
             // Review keys act on the MR panes.
             KeyCode::Char('c') if self.on_mrs() => {
@@ -635,25 +706,12 @@ impl App {
     fn on_menu_key(&mut self, key: KeyEvent) -> Action {
         let Some(menu) = &mut self.menu else { return Action::None };
         let len = menu.conversations.as_ref().map_or(MENU_ENTRIES.len(), Vec::len);
+        if move_in_menu(&mut menu.table, len, key.code) {
+            return Action::None;
+        }
         let choice = match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Action::Quit;
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                move_selection(&mut menu.table, len, |current, _| current as isize + 1);
-                return Action::None;
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                move_selection(&mut menu.table, len, |current, _| current as isize - 1);
-                return Action::None;
-            }
-            KeyCode::Char('g') | KeyCode::Home => {
-                move_selection(&mut menu.table, len, |_, _| 0);
-                return Action::None;
-            }
-            KeyCode::Char('G') | KeyCode::End => {
-                move_selection(&mut menu.table, len, |_, len| len as isize - 1);
-                return Action::None;
             }
             KeyCode::Char(c @ '1'..='3') if menu.conversations.is_none() => c as usize - '1' as usize,
             KeyCode::Enter => menu.table.selected().unwrap_or(0),
@@ -680,6 +738,29 @@ impl App {
             0 => Action::StartClaude(mr, None),
             1 => Action::ListConversations(mr),
             _ => self.start_review(*mr),
+        }
+    }
+
+    /// Keys while the status menu is open: Enter moves the issue, Esc closes.
+    fn on_status_menu_key(&mut self, key: KeyEvent) -> Action {
+        let Some(menu) = &mut self.status_menu else { return Action::None };
+        if move_in_menu(&mut menu.table, menu.transitions.len(), key.code) {
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
+            KeyCode::Enter => {
+                let Some(StatusMenu { key, mut transitions, table }) = self.status_menu.take() else {
+                    return Action::None;
+                };
+                let to = transitions.swap_remove(table.selected().unwrap_or(0));
+                Action::Transition(key, to)
+            }
+            KeyCode::Char('q' | 'm') | KeyCode::Esc => {
+                self.status_menu = None;
+                Action::None
+            }
+            _ => Action::None,
         }
     }
 
@@ -1089,6 +1170,67 @@ pub mod tests {
         app.on_key(key(KeyCode::Tab));
         app.on_key(key(KeyCode::Char('v')));
         assert!(app.viewing.is_none() && app.message.is_some());
+    }
+
+    pub fn transition(id: &str, status: &str, status_category: StatusCategory) -> Transition {
+        Transition { id: id.into(), name: format!("Go {status}"), status: status.into(), status_category }
+    }
+
+    #[test]
+    fn m_moves_the_selected_issue_to_a_chosen_status() {
+        let mut app = loaded_app();
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.on_key(key(KeyCode::Char('m'))), Action::ListTransitions("PAY-2".into()));
+
+        let result = Err("timeout".into());
+        app.on_msg(Msg::Transitions { key: "PAY-2".into(), result });
+        assert_eq!(app.message.as_ref().unwrap().text, "Cannot list the statuses of PAY-2: timeout");
+        app.on_msg(Msg::Transitions { key: "PAY-2".into(), result: Ok(vec![]) });
+        assert_eq!(app.message.as_ref().unwrap().text, "No status to move PAY-2 to");
+        assert!(app.status_menu.is_none());
+
+        let started = transition("21", "In Progress", StatusCategory::InProgress);
+        let testing = transition("31", "Testing", StatusCategory::InProgress);
+        let result = Ok(vec![started.clone(), testing.clone()]);
+        app.on_msg(Msg::Transitions { key: "PAY-2".into(), result: result.clone() });
+        // Keys act on the menu until it is closed.
+        app.on_key(key(KeyCode::Char('G')));
+        assert_eq!(app.jira.table.selected(), Some(1));
+        assert_eq!(app.on_key(key(KeyCode::Esc)), Action::None);
+        assert!(app.status_menu.is_none() && !app.confirm_quit);
+
+        app.on_msg(Msg::Transitions { key: "PAY-2".into(), result });
+        app.on_key(key(KeyCode::Char('j')));
+        app.on_key(key(KeyCode::Char('k')));
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::Transition("PAY-2".into(), started.clone()));
+        assert!(app.status_menu.is_none());
+
+        let result = Err("forbidden".into());
+        app.on_msg(Msg::Transitioned { key: "PAY-2".into(), to: started.clone(), result });
+        assert_eq!(app.message.as_ref().unwrap().text, "Cannot move PAY-2 to In Progress: forbidden");
+        assert_eq!(app.jira.selected().unwrap().status, "To Do");
+
+        // Done: shown at once, sorted, and not notified at the next refresh.
+        app.on_msg(Msg::Transitioned { key: "PAY-2".into(), to: started, result: Ok(()) });
+        assert_eq!(app.message.as_ref().unwrap().text, "PAY-2 moved to In Progress");
+        let moved = app.jira.selected().unwrap();
+        assert_eq!((moved.key.as_str(), moved.status.as_str()), ("PAY-2", "In Progress"));
+        assert_eq!(app.jira.table.selected(), Some(2));
+        let refreshed = Issue {
+            status: "In Progress".into(),
+            status_category: StatusCategory::InProgress,
+            ..issue("PAY-2")
+        };
+        app.on_msg(Msg::Jira(Ok(vec![issue("PAY-1"), refreshed, issue("PAY-3")])));
+        assert!(app.notified.is_empty());
+
+        // Moved to Testing: hidden like the other Testing issues.
+        app.on_msg(Msg::Transitioned { key: "PAY-2".into(), to: testing, result: Ok(()) });
+        assert_eq!(app.jira.items().len(), 2);
+
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.on_key(key(KeyCode::Char('m'))), Action::None);
+        assert!(app.message.is_some());
     }
 
     #[test]

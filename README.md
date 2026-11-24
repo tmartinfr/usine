@@ -6,7 +6,7 @@ Supported connectors so far:
 
 | Connector | What it can do                                        |
 |-----------|-------------------------------------------------------|
-| Jira      | List issues (default: unresolved, assigned to me)     |
+| Jira      | List issues (default: unresolved, assigned to me); change their status from the terminal interface |
 | GitLab    | List open merge requests authored by me, with their pipeline status; the terminal interface also shows those I review and have not approved yet |
 | Claude    | Review a merge request in its own git worktree, from the terminal interface |
 
@@ -101,6 +101,7 @@ Up to 100 items are shown per pane. Data is loaded in the background when the in
 | `G` / `End`             | Last row                                            |
 | `Enter`                 | Open the selected issue or merge request in your browser (in Notifications: the one the change is about) |
 | `v`                     | Show the selected Jira issue: summary, status, priority, type and description (see below) |
+| `m`                     | Change the status of the selected Jira issue (see below) |
 | `s`                     | Choose the column to sort the pane on (see below)   |
 | `r`                     | Refresh both panes now                              |
 | `a`                     | Attach to the review of the selected merge request (merge request panes) |
@@ -171,7 +172,7 @@ Colors help scanning the panes:
 
 While the terminal interface runs, usine sends a desktop notification when, at a refresh:
 
-- a Jira issue appears in the list, changes status, or is no longer listed;
+- a Jira issue appears in the list, changes status (except with `m`), or is no longer listed;
 - a merge request you review appears in the list;
 - the merge status of a merge request changes (`unchecked` and `checking` are ignored), or the pipeline of one of your merge requests changes;
 - a merge request is no longer listed (merged, closed, or approved by you);
@@ -182,6 +183,19 @@ Changes seen together are grouped in one notification; each change is also liste
 #### Viewing an issue
 
 `v` opens the selected Jira issue over the panes: its summary, status, priority and type, then its description as plain text (headings start with `#`, list items with `-`, links show their URL; images and attachments are left out). Scroll with `j` / `k`, `Space` / `PageDown`, `PageUp` and `g`; `Enter` opens the issue in your browser; `Esc`, `q` or `v` closes it. The description is the one of the last refresh.
+
+#### Changing the status of an issue
+
+`m` lists the statuses the selected Jira issue can move to, as allowed by its Jira workflow, colored as in the pane:
+
+```
++ Move PAY-123 to ----------------------------------+
+|Dev Done     Ready for review                      |
+|To Do        Stop progress                         |
++---------------------------------------------------+
+```
+
+The name of the Jira transition follows the status when it differs. Move with `j` / `k` and press `Enter` to move the issue; `Esc`, `q` or `m` closes the menu. The new status shows at once in the pane. An issue moved to Testing is hidden like the others (`t` shows them); one moved out of your query (e.g. to Done with the default query) leaves the list at the next refresh. Jira refuses transitions that require filling in fields (e.g. a resolution): the error is shown at the bottom; change the status in Jira instead.
 
 The title of a pane shows `(refreshing)` while new data is being loaded, and the bottom line shows the time of the last successful update. The key help lists the keys of the focused pane. Messages (e.g. why a review could not start) replace the key help until the next key press.
 

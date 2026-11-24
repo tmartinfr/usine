@@ -14,7 +14,8 @@ use usine::connectors::claude::Session;
 use usine::model::{Issue, MergeRequest, Role, StatusCategory};
 
 use super::app::{
-    App, Content, Focus, Item, Level, MENU_ENTRIES, Menu, Pane, View, claude_state, review_state,
+    App, Content, Focus, Item, Level, MENU_ENTRIES, Menu, Pane, StatusMenu, View, claude_state,
+    review_state,
 };
 use super::sort::{
     ISSUE_COLUMNS, MR_COLUMNS, ReviewState, Sort, merge_readiness, pipeline_rank, priority_rank,
@@ -83,6 +84,9 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     render_footer(frame, footer, app);
     if let Some(menu) = &mut app.menu {
         render_menu(frame, frame.area(), menu);
+    }
+    if let Some(menu) = &mut app.status_menu {
+        render_status_menu(frame, frame.area(), menu, &app.status_colors);
     }
     if let Some((issue, scroll)) = &mut app.viewing {
         render_issue(frame, frame.area(), issue, scroll, &app.status_colors);
@@ -157,6 +161,35 @@ fn render_menu(frame: &mut Frame, area: Rect, menu: &mut Menu) {
         ),
     };
     let first_width = if menu.conversations.is_some() { 16 } else { 1 };
+    render_popup(frame, area, title, rows, first_width, &mut menu.table);
+}
+
+/// The menu of `m`: target statuses, with the transition name when it differs.
+fn render_status_menu(
+    frame: &mut Frame,
+    area: Rect,
+    menu: &mut StatusMenu,
+    status_colors: &HashMap<String, Color>,
+) {
+    let rows: Vec<Row> = menu.transitions.iter().map(|t| {
+        let style = status_style(&t.status, t.status_category, status_colors);
+        let name = if t.name.eq_ignore_ascii_case(&t.status) { String::new() } else { t.name.clone() };
+        Row::new(vec![Cell::from(t.status.clone()).style(style), Cell::from(name).fg(MUTED)])
+    }).collect();
+    let first_width = menu.transitions.iter().map(|t| t.status.chars().count()).max().unwrap_or(0);
+    let title = format!("Move {} to", menu.key);
+    render_popup(frame, area, title, rows, first_width as u16, &mut menu.table);
+}
+
+/// A two-column menu centered over the panes.
+fn render_popup(
+    frame: &mut Frame,
+    area: Rect,
+    title: String,
+    rows: Vec<Row>,
+    first_width: u16,
+    state: &mut TableState,
+) {
     let width = area.width.saturating_sub(4).min(100);
     let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
     let popup = Rect {
@@ -171,7 +204,7 @@ fn render_menu(frame: &mut Frame, area: Rect, menu: &mut Menu) {
         .block(block)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD));
     frame.render_widget(Clear, popup);
-    frame.render_stateful_widget(table, popup, &mut menu.table);
+    frame.render_stateful_widget(table, popup, state);
 }
 
 fn render_stacked(frame: &mut Frame, top: Rect, middle: Rect, app: &mut App) {
@@ -321,18 +354,22 @@ fn merge_request_row(
     ]
 }
 
-fn issue_row(issue: &Issue, status_colors: &HashMap<String, Color>) -> Vec<Styled> {
-    let status_color = match issue.status_category {
+/// Color of `status` from `status_colors`, else of its category.
+fn status_style(status: &str, category: StatusCategory, status_colors: &HashMap<String, Color>) -> Style {
+    let color = match category {
         StatusCategory::Todo => Color::Blue,
         StatusCategory::InProgress => Color::Yellow,
         StatusCategory::Done => Color::Green,
     };
-    let status_color = status_colors.get(&issue.status.to_lowercase()).copied().unwrap_or(status_color);
+    Style::new().fg(status_colors.get(&status.to_lowercase()).copied().unwrap_or(color))
+}
+
+fn issue_row(issue: &Issue, status_colors: &HashMap<String, Color>) -> Vec<Styled> {
     let priority_color = priority_color(issue.priority.as_deref());
     let priority = issue.priority.clone().unwrap_or_else(|| "-".into());
     vec![
         (issue.key.clone(), Style::new().bold()),
-        (issue.status.clone(), Style::new().fg(status_color)),
+        (issue.status.clone(), status_style(&issue.status, issue.status_category, status_colors)),
         (priority, Style::new().fg(priority_color)),
         updated_cell(issue.updated),
         (issue.title.clone(), Style::new()),
@@ -630,11 +667,12 @@ const MENU_KEYS: [(&str, &str); 3] = [("j/k", "move"), ("Enter", "choose"), ("Es
 
 const VIEW_KEYS: [(&str, &str); 3] = [("j/k/Space", "scroll"), ("Enter", "open"), ("Esc", "close")];
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("Tab", "switch"),
     ("j/k", "move"),
     ("Enter", "open"),
     ("v", "issue"),
+    ("m", "status"),
     ("s", "sort"),
     ("r", "refresh"),
     ("a", "attach"),
@@ -659,18 +697,19 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             Line::from(format!(" {}", notice.text)).fg(color)
         }
         None => {
-            let (mut spans, keys) = match (app.sorting, &app.menu) {
-                (Some(_), _) => {
+            let menu = app.menu.is_some() || app.status_menu.is_some();
+            let (mut spans, keys) = match app.sorting {
+                Some(_) => {
                     let label = Span::styled(" Sort by: ", Style::new().fg(ACCENT).bold());
                     (vec![label], &SORT_KEYS[..])
                 }
-                (None, Some(_)) => (vec![Span::raw(" ")], &MENU_KEYS[..]),
-                (None, None) if app.viewing.is_some() => (vec![Span::raw(" ")], &VIEW_KEYS[..]),
-                (None, None) => (vec![Span::raw(" ")], &KEYS[..]),
+                None if menu => (vec![Span::raw(" ")], &MENU_KEYS[..]),
+                None if app.viewing.is_some() => (vec![Span::raw(" ")], &VIEW_KEYS[..]),
+                None => (vec![Span::raw(" ")], &KEYS[..]),
             };
             // Keys of the other kind of pane are left out.
             let hidden = |key: &str| match key {
-                "v" => !app.on_issues(),
+                "v" | "m" => !app.on_issues(),
                 "a" | "x" | "c" => !app.on_mrs(),
                 _ => false,
             };
@@ -678,7 +717,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
                 spans.push(Span::styled(*key, Style::new().fg(ACCENT).bold()));
                 spans.push(Span::styled(format!(": {action}  "), Style::new().fg(MUTED)));
             }
-            let main_keys = app.sorting.is_none() && app.menu.is_none() && app.viewing.is_none();
+            let main_keys = app.sorting.is_none() && !menu && app.viewing.is_none();
             if let Some(at) = app.last_update.filter(|_| main_keys) {
                 spans.push(Span::styled(format!("updated {}", at.format("%H:%M")), Style::new().fg(MUTED)));
             }
@@ -697,6 +736,7 @@ mod tests {
 
     use super::*;
     use usine::connectors::claude::Conversation;
+    use usine::model::Transition;
 
     use crate::tui::app::{Msg, Notice};
     use crate::tui::app::tests::{issue, mr, session, split_app};
@@ -1039,6 +1079,28 @@ mod tests {
         assert!(screen.contains("Resume in /srv/api-feat"), "{screen}");
         let line = format!("{}  Fix the retry loop", updated.format("%Y-%m-%d %H:%M"));
         assert!(screen.contains(&line), "{screen}");
+    }
+
+    #[test]
+    fn status_menu_lists_target_statuses() {
+        use usine::model::StatusCategory;
+
+        use crate::tui::app::tests::transition;
+
+        let mut app = App::new(true, true, "config.toml".into());
+        app.on_msg(Msg::Jira(Ok(vec![issue("PAY-1")])));
+        assert!(draw(&mut app).contains("m: status"));
+        let same_name = Transition { name: "done".into(), ..transition("31", "Done", StatusCategory::Done) };
+        let result = Ok(vec![transition("21", "In Progress", StatusCategory::InProgress), same_name]);
+        app.on_msg(Msg::Transitions { key: "PAY-1".into(), result });
+        let buffer = draw_buffer(&mut app);
+        let screen = draw(&mut app);
+        assert!(screen.contains(" Move PAY-1 to "), "{screen}");
+        assert!(screen.contains("In Progress  Go In Progress"), "{screen}");
+        assert!(screen.contains("Done         "), "{screen}");
+        assert!(!screen.contains("done"), "{screen}");
+        assert!(screen.contains("Enter: choose"), "{screen}");
+        assert_eq!(style_of(&buffer, "Go In Progress").fg, Some(MUTED));
     }
 
     #[test]

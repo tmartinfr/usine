@@ -22,7 +22,7 @@ use usine::connectors::claude::{self, ClaudeConfig, Tmux};
 use usine::connectors::git::GitConfig;
 use usine::connectors::gitlab::{GitlabClient, GitlabConfig};
 use usine::connectors::jira::JiraClient;
-use usine::model::MergeRequest;
+use usine::model::{MergeRequest, Transition};
 use usine::workflows::review;
 use usine::workflows::worktrees::find_worktrees;
 
@@ -126,6 +126,25 @@ impl Sources {
             let result = review::start_review(&gitlab, &git, &claude, &tmux, &mr)
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::ReviewStarted { mr: mr.reference, result });
+        });
+    }
+
+    fn list_transitions(&self, key: String, tx: &UnboundedSender<Msg>) {
+        // Issues are only listed when Jira is configured.
+        let Some((client, _)) = &self.jira else { return };
+        let (client, tx) = (client.clone(), tx.clone());
+        tokio::spawn(async move {
+            let result = client.transitions(&key).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Transitions { key, result });
+        });
+    }
+
+    fn transition(&self, key: String, to: Transition, tx: &UnboundedSender<Msg>) {
+        let Some((client, _)) = &self.jira else { return };
+        let (client, tx) = (client.clone(), tx.clone());
+        tokio::spawn(async move {
+            let result = client.transition(&key, &to.id).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Transitioned { key, to, result });
         });
     }
 
@@ -246,6 +265,8 @@ fn event_loop(
                     }
                     last_poll = None;
                 }
+                Action::ListTransitions(key) => sources.list_transitions(key, tx),
+                Action::Transition(key, to) => sources.transition(key, to, tx),
                 Action::CloseReview(session) => {
                     sources.close_review(session, tx);
                     last_poll = None;

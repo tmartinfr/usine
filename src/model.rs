@@ -37,6 +37,16 @@ pub struct Issue {
     pub url: String,
 }
 
+/// A status change available on an issue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    pub id: String,
+    pub name: String,
+    /// Status the issue moves to.
+    pub status: String,
+    pub status_category: StatusCategory,
+}
+
 /// Why a merge request is listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]

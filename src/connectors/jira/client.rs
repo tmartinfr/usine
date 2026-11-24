@@ -2,8 +2,8 @@ use anyhow::{Context, Result, bail};
 
 use super::JiraConfig;
 use crate::api_log::ApiLog;
-use super::api::{ErrorResponse, FIELDS, SearchResponse};
-use crate::model::Issue;
+use super::api::{ErrorResponse, FIELDS, SearchResponse, TransitionsResponse};
+use crate::model::{Issue, Transition};
 
 /// Jira Cloud caps `maxResults` at 100 for `/search/jql`.
 const MAX_PAGE_SIZE: usize = 100;
@@ -51,28 +51,7 @@ impl JiraClient {
                 query.push(("nextPageToken", token));
             }
 
-            let request = self
-                .http
-                .get(&url)
-                .basic_auth(&self.email, Some(&self.api_token))
-                .query(&query);
-            let response = self
-                .log
-                .send(request)
-                .await
-                .with_context(|| format!("request to {url} failed"))?;
-
-            let status = response.status();
-            if !status.is_success() {
-                let body = response.text().await.unwrap_or_default();
-                let detail = serde_json::from_str::<ErrorResponse>(&body)
-                    .ok()
-                    .filter(|e| !e.error_messages.is_empty())
-                    .map(|e| e.error_messages.join("; "))
-                    .unwrap_or(body);
-                bail!("Jira search failed ({status}): {detail}");
-            }
-
+            let response = self.send(self.http.get(&url).query(&query), &url, "search").await?;
             let page: SearchResponse = response
                 .json()
                 .await
@@ -89,5 +68,47 @@ impl JiraClient {
 
         issues.truncate(limit);
         Ok(issues)
+    }
+
+    /// Status changes available on the issue `key`.
+    pub async fn transitions(&self, key: &str) -> Result<Vec<Transition>> {
+        let url = format!("{}/rest/api/3/issue/{key}/transitions", self.base_url);
+        let response: TransitionsResponse = self
+            .send(self.http.get(&url), &url, "transitions request")
+            .await?
+            .json()
+            .await
+            .context("cannot decode Jira transitions response")?;
+        Ok(response.transitions.into_iter().map(Transition::from).collect())
+    }
+
+    /// Moves the issue `key` through the transition `id`.
+    pub async fn transition(&self, key: &str, id: &str) -> Result<()> {
+        let url = format!("{}/rest/api/3/issue/{key}/transitions", self.base_url);
+        let body = serde_json::json!({ "transition": { "id": id } });
+        self.send(self.http.post(&url).json(&body), &url, "transition").await?;
+        Ok(())
+    }
+
+    /// Sends `request` authenticated; non-2xx responses become errors with Jira's message.
+    async fn send(&self, request: reqwest::RequestBuilder, url: &str, what: &str) -> Result<reqwest::Response> {
+        let request = request.basic_auth(&self.email, Some(&self.api_token));
+        let response = self
+            .log
+            .send(request)
+            .await
+            .with_context(|| format!("request to {url} failed"))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let detail = serde_json::from_str::<ErrorResponse>(&body)
+                .ok()
+                .filter(|e| !e.error_messages.is_empty())
+                .map(|e| e.error_messages.join("; "))
+                .unwrap_or(body);
+            bail!("Jira {what} failed ({status}): {detail}");
+        }
+        Ok(response)
     }
 }
