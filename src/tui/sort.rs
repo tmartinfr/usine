@@ -1,6 +1,6 @@
 //! Columns of the panes and how each one sorts.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use usine::model::{Issue, MergeRequest};
 
@@ -10,7 +10,7 @@ pub const MR_COLUMNS: [&str; 10] =
 
 /// Jira issues by status, then most recently updated first (the source order).
 pub const ISSUE_DEFAULT_SORT: Sort = Sort { column: 1, descending: false };
-/// Authored merge requests first, then most recently updated first.
+/// Authored merge requests first, then most recently created first.
 pub const MR_DEFAULT_SORT: Sort = Sort { column: 2, descending: false };
 
 /// Column a pane is sorted on, as an index into its columns.
@@ -59,7 +59,7 @@ pub fn compare_merge_requests(
     match column {
         0 => review(a).cmp(&review(b)),
         1 => claude(a).cmp(&claude(b)),
-        2 => a.role.cmp(&b.role),
+        2 => (a.role, Reverse(a.created)).cmp(&(b.role, Reverse(b.created))),
         3 => a.author.to_lowercase().cmp(&b.author.to_lowercase()),
         4 => (a.project.to_lowercase(), a.iid).cmp(&(b.project.to_lowercase(), b.iid)),
         5 => (merge_readiness(&a.merge_status), &a.merge_status)
@@ -190,9 +190,19 @@ mod tests {
     }
 
     #[test]
-    fn merge_requests_sort_by_role() {
-        let mut mrs = [MergeRequest { role: Role::Reviewer, ..mr(1) }, mr(2)];
+    fn merge_requests_sort_by_role_then_newest_created() {
+        let created = |iid, role, day: u32| MergeRequest {
+            role,
+            created: DateTime::parse_from_rfc3339(&format!("2026-10-{day:02}T12:00:00Z")).unwrap(),
+            ..mr(iid)
+        };
+        let mut mrs = [
+            created(1, Role::Reviewer, 5),
+            created(2, Role::Author, 1),
+            created(3, Role::Reviewer, 9),
+            created(4, Role::Author, 3),
+        ];
         mrs.sort_by(|a, b| compare_merge_requests(a, b, 2, |_| ReviewState::Absent, |_| ReviewState::Absent));
-        assert_eq!(mrs.map(|m| m.iid), [2, 1]);
+        assert_eq!(mrs.map(|m| m.iid), [4, 2, 3, 1]);
     }
 }

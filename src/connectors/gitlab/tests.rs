@@ -25,6 +25,7 @@ fn raw_mr(iid: u32) -> Value {
         "detailed_merge_status": "mergeable",
         "source_branch": "feat",
         "target_branch": "main",
+        "created_at": "2026-10-09T12:00:00.000Z",
         "updated_at": "2026-10-10T12:00:00.000Z",
         "author": { "username": "thomas" },
         "references": { "full": format!("group/project!{iid}") },

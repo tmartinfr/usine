@@ -74,6 +74,7 @@ pub struct MergeRequest {
     pub target_branch: String,
     pub author: String,
     pub role: Role,
+    pub created: DateTime<FixedOffset>,
     pub updated: DateTime<FixedOffset>,
     pub url: String,
     /// Local worktree with the source branch checked out, None when not found

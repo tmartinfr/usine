@@ -17,6 +17,7 @@ pub struct RawMergeRequest {
     pub detailed_merge_status: String,
     pub source_branch: String,
     pub target_branch: String,
+    pub created_at: DateTime<FixedOffset>,
     pub updated_at: DateTime<FixedOffset>,
     pub author: Author,
     pub references: References,
@@ -76,6 +77,7 @@ impl RawMergeRequest {
             target_branch: self.target_branch,
             author: self.author.username,
             role,
+            created: self.created_at,
             updated: self.updated_at,
             url: self.web_url,
             worktree: None,
@@ -110,6 +112,7 @@ mod tests {
         assert_eq!(first.target_branch, "main");
         assert_eq!(first.author, "thomas");
         assert_eq!(first.role, Role::Author);
+        assert_eq!(first.created.to_rfc3339(), "2026-10-08T09:00:00+00:00");
         assert_eq!(first.updated.to_rfc3339(), "2026-10-10T12:34:56.789+00:00");
         assert_eq!(first.url, "https://gitlab.com/paylead/backend/api/-/merge_requests/42");
 

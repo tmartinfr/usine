@@ -138,7 +138,7 @@ Press `w` to show each Jira issue next to its merge requests, and `w` again to c
 
 #### Sorting
 
-Press `s` to sort the focused pane: the header of a column is highlighted; move it with `h` / `Left` and `l` / `Right`, then press `Enter` to sort on that column. Choosing the column the pane is already sorted on reverses the order, so `s` then `Enter` flips the current sort. `Esc` (or `s` again) cancels. The sort column shows `^` (ascending) or `v` (descending) next to its name, the selected row stays selected, and the sort is kept when the pane refreshes. By default, Jira issues are sorted by `STATUS` and merge requests by `ROLE` (yours first, then those you review); items that compare equal keep the order of the source, most recently updated first.
+Press `s` to sort the focused pane: the header of a column is highlighted; move it with `h` / `Left` and `l` / `Right`, then press `Enter` to sort on that column. Choosing the column the pane is already sorted on reverses the order, so `s` then `Enter` flips the current sort. `Esc` (or `s` again) cancels. The sort column shows `^` (ascending) or `v` (descending) next to its name, the selected row stays selected, and the sort is kept when the pane refreshes. By default, Jira issues are sorted by `STATUS` and merge requests by `ROLE` (yours first, then those you review, each most recently created first); items that compare equal keep the order of the source, most recently updated first.
 
 Ascending order means:
 
@@ -146,7 +146,7 @@ Ascending order means:
 - `STATUS` (Jira): to do, in progress, done, then by status name.
 - `PRIORITY`: most important first, issues without priority last.
 - `R`: running reviews, starting, finished, then merge requests without review.
-- `ROLE`: authored first, then those you review.
+- `ROLE`: authored first, then those you review; within each, most recently created first.
 - `AUTHOR`: alphabetical, ignoring case.
 - `MR`: by project, then by number.
 - `STATUS` (GitLab): mergeable, waiting, blocked, draft, then by status name.
@@ -338,6 +338,7 @@ JSON output (one object per merge request):
   "target_branch": "main",
   "author": "me",
   "role": "author",
+  "created": "2026-10-08T09:00:00+00:00",
   "updated": "2026-10-10T12:34:56.789+00:00",
   "url": "https://gitlab.com/group/backend/api/-/merge_requests/42",
   "worktree": "/home/me/git/backend/api-webhook-retry"

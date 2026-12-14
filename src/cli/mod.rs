@@ -198,6 +198,7 @@ mod tests {
             source_branch: "feat".into(),
             target_branch: "main".into(),
             author: "thomas".into(),
+            created: DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap(),
             updated: DateTime::parse_from_rfc3339("2026-10-10T12:00:00Z").unwrap(),
             url: "https://gitlab.com/group/project/-/merge_requests/42".into(),
             worktree: None,

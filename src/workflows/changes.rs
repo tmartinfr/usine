@@ -129,6 +129,7 @@ mod tests {
             target_branch: "main".into(),
             author: "me".into(),
             role,
+            created: DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z").unwrap(),
             updated: DateTime::parse_from_rfc3339("2026-10-10T12:00:00Z").unwrap(),
             url: format!("https://gitlab/{iid}"),
             worktree: None,
