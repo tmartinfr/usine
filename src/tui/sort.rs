@@ -6,7 +6,7 @@ use usine::model::{Issue, MergeRequest};
 
 pub const ISSUE_COLUMNS: [&str; 5] = ["KEY", "STATUS", "PRIORITY", "UPDATED", "SUMMARY"];
 pub const MR_COLUMNS: [&str; 10] =
-    ["R", "C", "ROLE", "AUTHOR", "MR", "STATUS", "PIPELINE", "UPDATED", "WORKTREE", "TITLE"];
+    ["R", "C", "ROLE", "AUTHOR", "MR", "STATUS", "PIPELINE", "UPDATED", "TITLE", "WORKTREE"];
 
 /// Jira issues by status, then most recently updated first (the source order).
 pub const ISSUE_DEFAULT_SORT: Sort = Sort { column: 1, descending: false };
@@ -67,8 +67,8 @@ pub fn compare_merge_requests(
         6 => (pipeline_rank(a.pipeline.as_deref()), &a.pipeline)
             .cmp(&(pipeline_rank(b.pipeline.as_deref()), &b.pipeline)),
         7 => a.updated.cmp(&b.updated),
-        8 => a.worktree.cmp(&b.worktree),
-        _ => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+        8 => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+        _ => a.worktree.cmp(&b.worktree),
     }
 }
 

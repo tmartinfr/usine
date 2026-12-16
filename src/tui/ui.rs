@@ -349,8 +349,8 @@ fn merge_request_row(
         (mr.merge_status.clone(), Style::new().fg(merge_status_color(&mr.merge_status))),
         pipeline_cell(mr.pipeline.as_deref()),
         updated_cell(mr.updated),
-        (display_path(mr.worktree.as_deref()), Style::new().fg(MUTED)),
         (mr.title.clone(), title_style),
+        (display_path(mr.worktree.as_deref()), Style::new().fg(MUTED)),
     ]
 }
 
@@ -788,8 +788,8 @@ mod tests {
 
         assert!(screen.contains("Jira issues (2)"), "{screen}");
         assert!(screen.contains("R  C  ROLE ^  AUTHOR  MR"), "{screen}");
-        assert!(screen.contains("WORKTREE       TITLE"), "{screen}");
-        assert!(screen.contains("/srv/api-feat  MR 42"), "{screen}");
+        assert!(screen.contains("TITLE  WORKTREE"), "{screen}");
+        assert!(screen.contains("MR 42  /srv/api-feat"), "{screen}");
 
         let claude = |finished| Session { name: "c".into(), subject: "group/project!42".into(), finished };
         app.on_msg(Msg::ClaudeSessions(vec![claude(false)]));
