@@ -138,6 +138,9 @@ impl<T: Item> Pane<T> {
     }
 }
 
+/// Rows moved by PageUp / PageDown, as the issue view scrolls.
+const PAGE: isize = 10;
+
 /// Moves the selection of a table of `len` rows to `target(current, len)`, within bounds.
 fn move_selection(table: &mut TableState, len: usize, target: impl FnOnce(usize, usize) -> isize) {
     if len == 0 {
@@ -148,7 +151,7 @@ fn move_selection(table: &mut TableState, len: usize, target: impl FnOnce(usize,
     table.select(Some(index as usize));
 }
 
-/// Moves the selection of a menu of `len` rows on j/k/g/G and the arrows;
+/// Moves the selection of a menu of `len` rows on j/k/g/G, the arrows and PageUp/PageDown;
 /// false for other keys.
 fn move_in_menu(table: &mut TableState, len: usize, code: KeyCode) -> bool {
     let target: fn(usize, usize) -> isize = match code {
@@ -156,6 +159,8 @@ fn move_in_menu(table: &mut TableState, len: usize, code: KeyCode) -> bool {
         KeyCode::Char('k') | KeyCode::Up => |current, _| current as isize - 1,
         KeyCode::Char('g') | KeyCode::Home => |_, _| 0,
         KeyCode::Char('G') | KeyCode::End => |_, len| len as isize - 1,
+        KeyCode::PageDown => |current, _| current as isize + PAGE,
+        KeyCode::PageUp => |current, _| current as isize - PAGE,
         _ => return false,
     };
     move_selection(table, len, target);
@@ -611,6 +616,8 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.select(|current, _| current as isize - 1),
             KeyCode::Char('g') | KeyCode::Home => self.select(|_, _| 0),
             KeyCode::Char('G') | KeyCode::End => self.select(|_, len| len as isize - 1),
+            KeyCode::PageDown => self.select(|current, _| current as isize + PAGE),
+            KeyCode::PageUp => self.select(|current, _| current as isize - PAGE),
             KeyCode::Char('s') if self.focus == Focus::Notifications => {}
             KeyCode::Char('s') if self.focus == Focus::LinkedMrs => {
                 self.message = Some(Notice::warning(
@@ -1016,6 +1023,10 @@ pub mod tests {
         app.on_key(key(KeyCode::Char('g')));
         assert_eq!(app.jira.table.selected(), Some(0));
         app.on_key(key(KeyCode::Char('G')));
+        assert_eq!(app.jira.table.selected(), Some(2));
+        app.on_key(key(KeyCode::PageUp));
+        assert_eq!(app.jira.table.selected(), Some(0));
+        app.on_key(key(KeyCode::PageDown));
         assert_eq!(app.jira.table.selected(), Some(2));
     }
 

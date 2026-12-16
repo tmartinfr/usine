@@ -99,6 +99,7 @@ Up to 100 items are shown per pane. Data is loaded in the background when the in
 | `k` / `Up`              | Previous row                                        |
 | `g` / `Home`            | First row                                           |
 | `G` / `End`             | Last row                                            |
+| `PageUp` / `PageDown`   | Ten rows up / down                                  |
 | `Enter`                 | Open the selected issue or merge request in your browser (in Notifications: the one the change is about) |
 | `v`                     | Show the selected Jira issue: summary, status, priority, type and description (see below) |
 | `m`                     | Change the status of the selected Jira issue (see below) |
