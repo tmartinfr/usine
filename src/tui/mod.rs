@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{DefaultTerminal, Terminal};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -31,6 +31,7 @@ use app::{Action, App, Msg, Notice};
 const LIMIT: usize = 100;
 const AUTO_REFRESH: Duration = Duration::from_secs(60);
 const REVIEW_POLL: Duration = Duration::from_secs(1);
+const AGENTS_POLL: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(200);
 
 /// Clients of the configured connectors.
@@ -108,6 +109,18 @@ impl Sources {
                 if let Ok(text) = tmux.capture(&session, true) {
                     let _ = tx.send(Msg::Preview { session, text });
                 }
+            }
+        });
+    }
+
+    /// Lists every Claude session of this machine, until the interface quits.
+    fn watch_agents(&self, tx: &UnboundedSender<Msg>) {
+        let (command, tx) = (self.claude.command.clone(), tx.clone());
+        // A thread, not a blocking task: the runtime would wait for it to quit.
+        std::thread::spawn(move || {
+            let list = || claude::agents(&command).map_err(|e| format!("{e:#}"));
+            while tx.send(Msg::Agents(list())).is_ok() {
+                std::thread::sleep(AGENTS_POLL);
             }
         });
     }
@@ -212,6 +225,7 @@ fn event_loop(
     let mut last_poll: Option<Instant> = None;
     app.start_refresh();
     sources.refresh(tx);
+    sources.watch_agents(tx);
 
     loop {
         while let Ok(msg) = rx.try_recv() {
@@ -248,6 +262,16 @@ fn event_loop(
                         app.message = Some(Notice::error(format!("{err:#}")));
                     }
                     last_poll = None;
+                }
+                Action::AttachProcess(pid) => {
+                    let result = match sources.tmux.pane_of(pid) {
+                        Ok(Some(pane)) => attach(terminal, &sources.tmux, &pane),
+                        Ok(None) => Err(anyhow!("this Claude does not run in tmux: cannot attach")),
+                        Err(err) => Err(err),
+                    };
+                    if let Err(err) = result {
+                        app.message = Some(Notice::error(format!("{err:#}")));
+                    }
                 }
                 Action::ListConversations(mr) => {
                     let found = match (claude::projects_dir(), &mr.worktree) {

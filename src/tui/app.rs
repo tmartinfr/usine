@@ -8,9 +8,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
 use ratatui::widgets::TableState;
 use usine::api_log::ApiLog;
-use usine::connectors::claude::{Conversation, Session};
+use usine::connectors::claude::{Agent, Conversation, Session};
 use usine::model::{Issue, MergeRequest, Transition};
-use usine::workflows::changes::{Change, finished_reviews, issue_changes, mr_changes};
+use usine::workflows::changes::{
+    Change, agent_changes, finished_reviews, issue_changes, mr_changes,
+};
 use usine::workflows::links::link;
 
 use super::sort::{
@@ -191,6 +193,8 @@ pub enum Focus {
     LinkedMrs,
     /// MRs pane (stacked view only).
     Gitlab,
+    /// Claude instances pane, when shown.
+    Agents,
     /// Notifications pane, when shown.
     Notifications,
 }
@@ -232,6 +236,8 @@ pub enum Action {
     StartReview(Box<MergeRequest>),
     /// Attach the terminal to this tmux session.
     Attach(String),
+    /// Attach the terminal to the tmux pane this process runs in.
+    AttachProcess(u32),
     /// Kill this tmux session.
     CloseReview(String),
     /// Start Claude in the worktree of this MR, resuming this conversation if
@@ -279,6 +285,8 @@ pub enum Msg {
     Reviews(Vec<Session>),
     /// Sessions running Claude in the worktree of an MR.
     ClaudeSessions(Vec<Session>),
+    /// Every Claude session running on this machine.
+    Agents(Result<Vec<Agent>, String>),
     Preview { session: String, text: String },
     ReviewStarted { mr: String, result: Result<String, String> },
     /// Statuses the issue `key` can move to.
@@ -307,6 +315,11 @@ pub struct App {
     pub starting: Vec<String>,
     /// Sessions running Claude in a worktree; `subject` is the MR reference.
     pub claude_sessions: Vec<Session>,
+    /// Every Claude session running on this machine, or why they cannot be listed.
+    pub agents: Result<Vec<Agent>, String>,
+    pub show_agents: bool,
+    /// Selected row and scroll of the Claude instances pane.
+    pub agents_table: TableState,
     /// Menu opened by `c`.
     pub menu: Option<Menu>,
     /// Menu opened by `m`.
@@ -351,6 +364,9 @@ impl App {
             reviews: Vec::new(),
             starting: Vec::new(),
             claude_sessions: Vec::new(),
+            agents: Ok(Vec::new()),
+            show_agents: true,
+            agents_table: TableState::default(),
             menu: None,
             status_menu: None,
             viewing: None,
@@ -372,6 +388,10 @@ impl App {
     pub fn start_refresh(&mut self) {
         self.jira.start_loading();
         self.gitlab.start_loading();
+    }
+
+    pub fn agents(&self) -> &[Agent] {
+        self.agents.as_deref().unwrap_or_default()
     }
 
     pub fn review_of(&self, mr_reference: &str) -> Option<&Session> {
@@ -455,6 +475,17 @@ impl App {
                 self.reviews = reviews;
             }
             Msg::ClaudeSessions(sessions) => self.claude_sessions = sessions,
+            Msg::Agents(agents) => {
+                let new = agents.as_deref().unwrap_or_default();
+                let changes = agent_changes(self.agents(), new);
+                let selected = self.agents_table.selected().and_then(|i| self.agents().get(i));
+                let found =
+                    selected.and_then(|s| new.iter().position(|a| a.session_id == s.session_id));
+                let len = new.len();
+                select_or_clamp(&mut self.agents_table, found, len);
+                self.notify(changes);
+                self.agents = agents;
+            }
             Msg::Preview { session, text } => {
                 self.previews.insert(session, text);
             }
@@ -588,6 +619,14 @@ impl App {
                     self.focus = Focus::Jira;
                 }
             }
+            KeyCode::Char('i') => {
+                self.show_agents = !self.show_agents;
+                if self.show_agents {
+                    self.focus = Focus::Agents;
+                } else if self.focus == Focus::Agents {
+                    self.focus = Focus::Jira;
+                }
+            }
             KeyCode::Char('w') => {
                 (self.view, self.focus) = match (self.view, self.focus) {
                     (View::Stacked, Focus::Gitlab) => (View::Split, Focus::LinkedMrs),
@@ -597,6 +636,10 @@ impl App {
             }
             KeyCode::Tab => self.cycle_focus(true),
             KeyCode::BackTab => self.cycle_focus(false),
+            KeyCode::Enter | KeyCode::Char('a') if self.focus == Focus::Agents => {
+                let agent = self.agents_table.selected().and_then(|i| self.agents().get(i));
+                return agent.and_then(|a| a.pid).map_or(Action::None, Action::AttachProcess);
+            }
             KeyCode::Enter => {
                 let url = match (self.view, self.focus) {
                     (_, Focus::Notifications) => self
@@ -618,7 +661,7 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => self.select(|_, len| len as isize - 1),
             KeyCode::PageDown => self.select(|current, _| current as isize + PAGE),
             KeyCode::PageUp => self.select(|current, _| current as isize - PAGE),
-            KeyCode::Char('s') if self.focus == Focus::Notifications => {}
+            KeyCode::Char('s') if matches!(self.focus, Focus::Agents | Focus::Notifications) => {}
             KeyCode::Char('s') if self.focus == Focus::LinkedMrs => {
                 self.message = Some(Notice::warning(
                     "MRs follow their issue: sort the issues, or the MRs in the stacked view",
@@ -675,7 +718,7 @@ impl App {
 
     /// The focused pane lists MRs.
     pub fn on_mrs(&self) -> bool {
-        !matches!(self.focus, Focus::Jira | Focus::Notifications)
+        !matches!(self.focus, Focus::Jira | Focus::Agents | Focus::Notifications)
     }
 
     /// Shows the conversations to resume, or the main menu when there is none.
@@ -826,6 +869,9 @@ impl App {
             View::Stacked => vec![Focus::Jira, Focus::Gitlab],
             View::Split => vec![Focus::Jira, Focus::LinkedMrs],
         };
+        if self.show_agents {
+            order.push(Focus::Agents);
+        }
         if self.show_notifications {
             order.push(Focus::Notifications);
         }
@@ -876,6 +922,10 @@ impl App {
 
     fn select(&mut self, target: impl FnOnce(usize, usize) -> isize) {
         match (self.view, self.focus) {
+            (_, Focus::Agents) => {
+                let len = self.agents().len();
+                move_selection(&mut self.agents_table, len, target)
+            }
             (_, Focus::Notifications) => {
                 move_selection(&mut self.notifications_table, self.notified.len(), target)
             }
@@ -994,6 +1044,43 @@ pub mod tests {
         app.on_msg(Msg::Jira(Ok(vec![issue("PAY-1"), done, issue("PAY-3")])));
         assert_eq!(keys(&app).len(), 3);
         assert_eq!(app.notified.len(), 1);
+    }
+
+    pub fn agent(pid: u32, status: &str) -> Agent {
+        Agent {
+            session_id: format!("session-{pid}"),
+            pid: Some(pid),
+            cwd: "/work/api".into(),
+            name: format!("Task {pid}"),
+            status: status.into(),
+            ..Agent::default()
+        }
+    }
+
+    #[test]
+    fn instances_pane_attaches_and_keeps_the_selected_session() {
+        let mut app = loaded_app();
+        app.on_msg(Msg::Agents(Ok(vec![agent(1, "idle"), agent(2, "busy")])));
+        // Shown at start; hidden, then shown again and focused.
+        app.on_key(key(KeyCode::Char('i')));
+        assert!(!app.show_agents);
+        app.on_key(key(KeyCode::Char('i')));
+        assert_eq!(app.focus, Focus::Agents);
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::AttachProcess(2));
+
+        // Session 1 ended, session 2 is done.
+        app.on_msg(Msg::Agents(Ok(vec![agent(2, "idle"), agent(3, "busy")])));
+        assert_eq!(app.on_key(key(KeyCode::Char('a'))), Action::AttachProcess(2));
+        assert_eq!(app.notifications, ["Claude is done: Task 2"]);
+        // MR keys do not act on this pane.
+        app.on_key(key(KeyCode::Char('c')));
+        assert!(app.menu.is_none());
+
+        app.on_msg(Msg::Agents(Err("cannot run claude".into())));
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::None);
+        app.on_key(key(KeyCode::Char('i')));
+        assert_eq!(app.focus, Focus::Jira);
     }
 
     #[test]
@@ -1374,9 +1461,12 @@ pub mod tests {
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, Focus::LinkedMrs);
         app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Agents);
+        app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, Focus::Jira);
         app.on_key(key(KeyCode::BackTab));
-        assert_eq!(app.focus, Focus::LinkedMrs);
+        assert_eq!(app.focus, Focus::Agents);
+        app.on_key(key(KeyCode::Tab));
 
         // w toggles the split and stacked views; each has its own MRs pane.
         let w = |app: &mut App| {

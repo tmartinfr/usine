@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use usine::config::display_path;
-use usine::connectors::claude::Session;
+use usine::connectors::claude::{Agent, Session};
 use usine::model::{Issue, MergeRequest, Role, StatusCategory};
 
 use super::app::{
@@ -43,6 +43,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         _ => Constraint::Fill(2),
     };
     let calls_height = if app.show_calls { Constraint::Fill(1) } else { Constraint::Length(0) };
+    // As high as its rows (borders and header included), up to 8 of them.
+    let agents_height = match app.show_agents {
+        true => Constraint::Length(app.agents().len().clamp(1, 8) as u16 + 3),
+        false => Constraint::Length(0),
+    };
     let notifications_height =
         if app.show_notifications { Constraint::Fill(1) } else { Constraint::Length(0) };
     // The split view uses the height of both stacked panes.
@@ -50,10 +55,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         View::Stacked => Constraint::Fill(1),
         View::Split => Constraint::Length(0),
     };
-    let [top, middle, bottom, notifications, calls, footer] = Layout::vertical([
+    let [top, middle, bottom, agents, notifications, calls, footer] = Layout::vertical([
         Constraint::Fill(1),
         middle_height,
         review_height,
+        agents_height,
         notifications_height,
         calls_height,
         Constraint::Length(1),
@@ -74,6 +80,9 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         (true, None) => render_review(frame, bottom, app),
         (false, Some(session)) => render_claude(frame, bottom, app, session),
         (false, None) => {}
+    }
+    if app.show_agents {
+        render_agents(frame, agents, app);
     }
     if app.show_notifications {
         render_notifications(frame, notifications, app);
@@ -623,6 +632,55 @@ fn render_calls(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// Every Claude session running on this machine.
+fn render_agents(frame: &mut Frame, area: Rect, app: &mut App) {
+    let focused = app.focus == Focus::Agents;
+    let count = app.agents.as_ref().ok().map(Vec::len);
+    let block = titled_block("Claude instances", count, false, focused);
+    let text = match &app.agents {
+        Err(err) => Some(Line::from(err.clone()).fg(Color::Red)),
+        Ok(agents) if agents.is_empty() => Some(Line::from("No Claude running.").fg(MUTED)),
+        Ok(_) => None,
+    };
+    if let Some(text) = text {
+        render_message(frame, area, block, text);
+        return;
+    }
+    let rows = app.agents().iter().map(|agent| lines(agent_row(agent))).collect();
+    let header = ["STATUS", "AGE", "NAME", "DIRECTORY"].map(String::from).to_vec();
+    let highlight = if focused {
+        Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    render_table(frame, area, block, header, None, rows, highlight, &mut app.agents_table);
+}
+
+fn agent_row(agent: &Agent) -> Vec<Styled> {
+    let color = match agent.status.as_str() {
+        "busy" => Color::Green,
+        "waiting" => Color::Yellow,
+        "idle" => Color::Blue,
+        _ => MUTED,
+    };
+    let status = match &agent.waiting_for {
+        Some(reason) => format!("{}: {reason}", agent.status),
+        None => agent.status.clone(),
+    };
+    let minutes = (Local::now().timestamp_millis() - agent.started_at) / 60_000;
+    let age = match minutes {
+        0..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    };
+    vec![
+        (status, Style::new().fg(color)),
+        (age, Style::new().fg(MUTED)),
+        (agent.name.clone(), Style::new()),
+        (display_path(Some(&agent.cwd)), Style::new().fg(MUTED)),
+    ]
+}
+
 /// Changes notified so far, latest at the bottom.
 fn render_notifications(frame: &mut Frame, area: Rect, app: &mut App) {
     let focused = app.focus == Focus::Notifications;
@@ -667,7 +725,7 @@ const MENU_KEYS: [(&str, &str); 3] = [("j/k", "move"), ("Enter", "choose"), ("Es
 
 const VIEW_KEYS: [(&str, &str); 3] = [("j/k/Space", "scroll"), ("Enter", "open"), ("Esc", "close")];
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("Tab", "switch"),
     ("j/k", "move"),
     ("Enter", "open"),
@@ -680,6 +738,7 @@ const KEYS: [(&str, &str); 15] = [
     ("c", "claude"),
     ("w", "view"),
     ("t", "testing"),
+    ("i", "instances"),
     ("n", "notifs"),
     ("l", "calls"),
     ("q", "quit"),
@@ -710,7 +769,8 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             // Keys of the other kind of pane are left out.
             let hidden = |key: &str| match key {
                 "v" | "m" => !app.on_issues(),
-                "a" | "x" | "c" => !app.on_mrs(),
+                "a" => !app.on_mrs() && app.focus != Focus::Agents,
+                "x" | "c" => !app.on_mrs(),
                 _ => false,
             };
             for (key, action) in keys.iter().filter(|(key, _)| !hidden(key)) {
@@ -739,7 +799,23 @@ mod tests {
     use usine::model::Transition;
 
     use crate::tui::app::{Msg, Notice};
-    use crate::tui::app::tests::{issue, mr, session, split_app};
+    use crate::tui::app::tests::{agent, issue, mr, session, split_app};
+
+    #[test]
+    fn instances_pane_lists_sessions_or_the_error() {
+        let mut app = App::new(true, true, "config.toml".into());
+        let mut waiting = agent(1, "waiting");
+        waiting.waiting_for = Some("permission prompt".into());
+        waiting.started_at = Local::now().timestamp_millis() - 125 * 60_000;
+        app.on_msg(Msg::Agents(Ok(vec![waiting])));
+        let screen = draw(&mut app);
+        assert!(screen.contains("Claude instances (1)"), "{screen}");
+        assert!(screen.contains("waiting: permission prompt  2h   Task 1  /work/api"), "{screen}");
+        app.on_msg(Msg::Agents(Err("cannot run claude".into())));
+        assert!(draw(&mut app).contains("cannot run claude"));
+        app.on_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(!draw(&mut app).contains("Claude instances"));
+    }
 
     fn draw_buffer(app: &mut App) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(150, 24)).unwrap();
@@ -851,7 +927,7 @@ mod tests {
     fn claude_pane_is_next_to_the_review_while_the_mr_has_a_session() {
         let mut app = App::new(false, true, "config.toml".into());
         app.on_msg(Msg::Gitlab(Ok(vec![mr(1), mr(2)])));
-        assert!(!draw(&mut app).contains(" Claude "));
+        assert!(!draw(&mut app).contains("Claude ["));
 
         let claude = |finished| Session { name: "usine-claude-1".into(), subject: mr(1).reference, finished };
         app.on_msg(Msg::ClaudeSessions(vec![claude(false)]));
@@ -908,6 +984,8 @@ mod tests {
     #[test]
     fn colors_statuses_priorities_and_markers() {
         let mut app = App::new(true, true, "config.toml".into());
+        // Leaves room for every row.
+        app.show_agents = false;
         let mut urgent = issue("PAY-1");
         urgent.priority = Some("High".into());
         let mut done = issue("PAY-2");

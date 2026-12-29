@@ -8,7 +8,7 @@ Supported connectors so far:
 |-----------|-------------------------------------------------------|
 | Jira      | List issues (default: unresolved, assigned to me); change their status from the terminal interface |
 | GitLab    | List open merge requests authored by me, with their pipeline status; the terminal interface also shows those I review and have not approved yet |
-| Claude    | Review a merge request in its own git worktree, from the terminal interface |
+| Claude    | Review a merge request in its own git worktree, and follow every Claude Code session running on your machine, from the terminal interface |
 
 Planned: GitHub, Linear.
 
@@ -70,6 +70,7 @@ The screen shows these panes, one above the other:
 - **Jira issues**: your issues, using the same query as `usine jira issues` (the `jql` from your config, or the default).
 - **GitLab MRs**: your open merge requests, as with `usine gitlab mrs`, and the open merge requests you are a reviewer of and have not approved yet, drafts excluded (like the review requests of the GitLab merge requests dashboard). The `ROLE` column tells them apart: `author` or `reviewer` (a merge request you authored and also review shows as `author`). The `AUTHOR` column shows the GitLab username of the author. The `R` column shows `*` when the merge request has a review session and `~` while one is starting. The `C` column shows `*` when it has a Claude session started with `c` (see [Claude menu](#claude-menu)). The `WORKTREE` column shows the local worktree that has the source branch of the merge request checked out (see [Worktrees](#worktrees)).
 - **Review**: the live screen of the Claude review of the selected merge request, shown only while it has a review (or one is starting). When the merge request also has a Claude session started with `c`, the **Claude** pane shows its live screen next to it.
+- **Claude instances** (press `i` to hide or show it): every Claude Code session running on your machine, whoever started it (see [Claude instances](#claude-instances)).
 - **Notifications** (hidden by default, press `n` to show or hide it): the changes usine notified (see [Notifications](#notifications)), latest at the bottom, with their time. The last 500 are kept. Showing it moves the focus to it with the latest change selected; `Enter` opens the issue or merge request the change is about (for a finished review, its merge request when still listed).
 - **API calls** (hidden by default, press `l` to show or hide it): the requests usine made to Jira and GitLab, latest at the bottom, with their time, method, HTTP status (green when successful, red otherwise, or the error when no response was received), duration and URL. The last 500 calls are kept. Credentials are never shown.
 
@@ -89,27 +90,32 @@ Up to 100 items are shown per pane. Data is loaded in the background when the in
 + Review group/backend/api!42 [running] ++ Claude [running]  c: attach --------+
 |* Reading the diff...                 ||> Fix the retry loop                 |
 +--------------------------------------++-------------------------------------+
- Tab: switch  j/k: move  Enter: open  s: sort  r: refresh  a: attach  x: close  c: claude  w: view  n: notifs  l: calls  q: quit
++ Claude instances (1) -------------------------------------------------------+
+|STATUS  AGE  NAME                DIRECTORY                                   |
+|busy    5m   Fix the retry loop  ~/src/api                                   |
++-----------------------------------------------------------------------------+
+ Tab: switch  j/k: move  Enter: open  s: sort  r: refresh  a: attach  x: close  c: claude  w: view  i: instances  n: notifs  l: calls  q: quit
 ```
 
 | Key                     | Action                                              |
 |-------------------------|-----------------------------------------------------|
-| `Tab` / `Shift-Tab`     | Switch to the next / previous pane (including Notifications when shown) |
+| `Tab` / `Shift-Tab`     | Switch to the next / previous pane (including Claude instances and Notifications when shown) |
 | `j` / `Down`            | Next row                                            |
 | `k` / `Up`              | Previous row                                        |
 | `g` / `Home`            | First row                                           |
 | `G` / `End`             | Last row                                            |
 | `PageUp` / `PageDown`   | Ten rows up / down                                  |
-| `Enter`                 | Open the selected issue or merge request in your browser (in Notifications: the one the change is about) |
+| `Enter`                 | Open the selected issue or merge request in your browser (in Notifications: the one the change is about; in Claude instances: attach to the session) |
 | `v`                     | Show the selected Jira issue: summary, status, priority, type and description (see below) |
 | `m`                     | Change the status of the selected Jira issue (see below) |
 | `s`                     | Choose the column to sort the pane on (see below)   |
 | `r`                     | Refresh both panes now                              |
-| `a`                     | Attach to the review of the selected merge request (merge request panes) |
+| `a`                     | Attach to the review of the selected merge request (merge request panes), or to the selected session (Claude instances) |
 | `x`                     | Close a finished review (merge request panes)       |
 | `X`                     | Close a review even if Claude is still running (merge request panes) |
 | `c`                     | Claude menu of the selected merge request: new session, resume a conversation or review (merge request panes, see below) |
 | `w`                     | Switch between the stacked and split views (see below) |
+| `i`                     | Hide the Claude instances pane, or show it and focus it |
 | `n`                     | Show the Notifications pane and focus it, or hide it |
 | `l`                     | Show or hide the API calls pane                     |
 | `t`                     | Show or hide the Jira issues in the Testing status (hidden at start) |
@@ -165,6 +171,7 @@ Colors help scanning the panes:
 - Role: `reviewer` is highlighted in light blue, `author` is greyed out.
 - Review marker: green while Claude is running, blue once finished, yellow while starting.
 - Claude marker (`C` column): green while the session started with `c` runs, blue once Claude exited.
+- Claude instances: green while `busy`, yellow when `waiting` for you, blue when `idle`.
 - Dates of the last 24 hours are highlighted, older ones are greyed out.
 - The Review and Claude panes keep the colors of the Claude session.
 - Messages at the bottom are green (done), yellow (nothing done, e.g. a review already exists) or red (error).
@@ -177,7 +184,8 @@ While the terminal interface runs, usine sends a desktop notification when, at a
 - a merge request you review appears in the list;
 - the merge status of a merge request changes (`unchecked` and `checking` are ignored), or the pipeline of one of your merge requests changes;
 - a merge request is no longer listed (merged, closed, or approved by you);
-- a Claude review finishes.
+- a Claude review finishes;
+- a Claude session running on your machine finishes working, or starts waiting for you (e.g. for a permission). Sessions are checked every 3 seconds, even when the Claude instances pane is hidden.
 
 Changes seen together are grouped in one notification; each change is also listed in the Notifications pane (`n`). Nothing is sent for the first load, nor for a pane whose previous refresh failed. Notifications use `notify-send` on Linux and `osascript` on macOS; when they are not available, nothing is sent.
 
@@ -233,6 +241,27 @@ Move with `j` / `k` and press `Enter`, or press `1`, `2` or `3`. `Esc` closes th
 3. **Review with Claude** starts a review (see [Reviewing a merge request with Claude](#reviewing-a-merge-request-with-claude)). It does not need a worktree.
 
 New and resumed sessions need a worktree: without one, the first two entries show a warning. One such session runs per merge request: while it runs, `c` attaches to it directly instead of opening the menu; once Claude has exited, the menu opens again and the next session replaces it. The `C` column shows `*`, green while the session runs and blue once Claude exited, and the Claude pane, next to the Review pane, shows its live screen (its title says `c: attach` while Claude runs, `c: menu` once it exited). These sessions keep running when you quit usine.
+
+### Claude instances
+
+The Claude instances pane lists every Claude Code session running on your machine, including those you started outside usine, oldest first. It is as high as its content, up to 8 sessions; scroll for the others. Press `Tab` to focus it, `i` to hide it or show it again:
+
+```
++ Claude instances (3) ---------------------------------------------------------+
+|STATUS                      AGE  NAME                DIRECTORY                  |
+|idle                        2d   Upgrade the linter  ~/src/web                  |
+|waiting: permission prompt  3h   Fix the retry loop  ~/src/api                  |
+|busy                        5m   Rotate the keys     ~/src/infra                |
++--------------------------------------------------------------------------------+
+```
+
+- `STATUS`: `busy` while Claude works, `waiting` when it needs you (with the reason), `idle` once it is done.
+- `AGE`: time since the session started.
+- `NAME`: the name Claude Code shows for the session.
+
+`Enter` or `a` attaches to the selected session, at its window and pane, when it runs in tmux; detach with `Ctrl-b d` to come back to usine. If usine runs inside tmux, your tmux client switches to it instead. Sessions running outside tmux are listed, but usine cannot attach to them.
+
+Sessions on other machines or in containers are not listed. The pane uses the `command` of the `[claude]` section and needs a version of Claude Code that supports `claude agents --json`; otherwise it shows the error.
 
 ### Jira: list issues
 

@@ -76,6 +76,24 @@ fn keeps_finished_sessions_visible() {
 }
 
 #[test]
+fn finds_the_pane_of_a_process() {
+    let server = server("pane");
+    let tmux = &server.0;
+    let cwd = tempfile::tempdir().unwrap();
+    // The process is a child of the shell of the pane.
+    tmux.start("my work", "", cwd.path(), &sh("sleep 30 & echo pid=$!.; wait")).unwrap();
+    let pid = || {
+        let screen = tmux.capture("my work", false).unwrap();
+        screen.split_once("pid=")?.1.split_once('.')?.0.parse().ok()
+    };
+    wait_for(|| pid().is_some());
+
+    let target = tmux.pane_of(pid().unwrap()).unwrap().unwrap();
+    assert!(target.starts_with("my work:@"), "{target}");
+    assert_eq!(tmux.pane_of(std::process::id()).unwrap(), None);
+}
+
+#[test]
 fn errors_on_unknown_session() {
     let server = server("unknown");
     let tmux = &server.0;

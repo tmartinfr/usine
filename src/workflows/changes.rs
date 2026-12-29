@@ -1,13 +1,13 @@
 //! What changed between two fetches, worded for a notification.
 
-use crate::connectors::claude::Session;
+use crate::connectors::claude::{Agent, Session};
 use crate::model::{Issue, MergeRequest, Role};
 
 /// A change and the page of the issue or MR it is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub text: String,
-    /// None when the MR of a finished review is not listed.
+    /// None for a Claude session, or when the MR of a finished review is not listed.
     pub url: Option<String>,
 }
 
@@ -85,6 +85,24 @@ pub fn finished_reviews(old: &[Session], new: &[Session], mrs: &[MergeRequest]) 
             url: mrs.iter().find(|mr| mr.reference == s.subject).map(|mr| mr.url.clone()),
         })
         .collect()
+}
+
+/// Claude sessions that finished working or started waiting for an answer.
+pub fn agent_changes(old: &[Agent], new: &[Agent]) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for agent in new {
+        let Some(o) = old.iter().find(|o| o.session_id == agent.session_id) else { continue };
+        let text = match (o.status.as_str(), agent.status.as_str()) {
+            ("busy", "idle") => format!("Claude is done: {}", agent.name),
+            (before, "waiting") if before != "waiting" => {
+                let reason = agent.waiting_for.as_deref().unwrap_or("an answer");
+                format!("Claude waits for you ({reason}): {}", agent.name)
+            }
+            _ => continue,
+        };
+        changes.push(Change { text, url: None });
+    }
+    changes
 }
 
 #[cfg(test)]
@@ -182,6 +200,29 @@ mod tests {
                 "New MR to review group/project!5: MR 5",
                 "group/project!4 is no longer listed",
             ]
+        );
+    }
+
+    #[test]
+    fn agent_changes_report_done_and_waiting() {
+        let agent = |id: &str, status: &str| Agent {
+            session_id: id.into(),
+            name: format!("Task {id}"),
+            status: status.into(),
+            waiting_for: (status == "waiting").then(|| "permission prompt".into()),
+            ..Agent::default()
+        };
+        let old = [agent("a", "busy"), agent("b", "busy"), agent("c", "waiting"), agent("d", "idle")];
+        let new = [
+            agent("a", "idle"),
+            agent("b", "waiting"),
+            agent("c", "waiting"),
+            agent("d", "busy"),
+            agent("e", "idle"),
+        ];
+        assert_eq!(
+            texts(agent_changes(&old, &new)),
+            ["Claude is done: Task a", "Claude waits for you (permission prompt): Task b"]
         );
     }
 

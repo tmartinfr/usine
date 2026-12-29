@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -33,6 +34,18 @@ fn is_blank(line: &str) -> bool {
         }
     }
     true
+}
+
+/// Parent of every process, by pid.
+fn parents() -> Result<HashMap<u32, u32>> {
+    let output = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output().context("cannot run ps")?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut pids = line.split_whitespace().map(str::parse);
+            Some((pids.next()?.ok()?, pids.next()?.ok()?))
+        })
+        .collect())
 }
 
 /// Thin wrapper over the `tmux` CLI.
@@ -122,12 +135,28 @@ impl Tmux {
         Ok(lines.join("\n"))
     }
 
+    /// Pane the process `pid` runs in, directly or under a shell, as a target
+    /// for `attach_command`. None when it does not run in tmux.
+    pub fn pane_of(&self, pid: u32) -> Result<Option<String>> {
+        let format = "#{pane_pid}\t#{session_name}:#{window_id}.#{pane_id}";
+        let output = self.run(&["list-panes", "-a", "-F", format])?;
+        let panes: HashMap<u32, &str> = output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter_map(|(pid, target)| Some((pid.parse().ok()?, target)))
+            .collect();
+        let parents = parents()?;
+        let mut ancestors = std::iter::successors(Some(pid), |pid| parents.get(pid).copied());
+        Ok(ancestors.find_map(|pid| panes.get(&pid)).map(|target| target.to_string()))
+    }
+
     pub fn kill(&self, name: &str) -> Result<()> {
         self.run(&["kill-session", "-t", &format!("={name}")]).map(|_| ())
     }
 
-    /// Command attaching the current terminal to the session. Inside tmux, switches
-    /// the current client instead (returns immediately).
+    /// Command attaching the current terminal to the session `name`, or to a pane
+    /// given by `pane_of`. Inside tmux, switches the current client instead (returns
+    /// immediately).
     pub fn attach_command(&self, name: &str) -> Command {
         let mut command = self.command();
         let target = format!("={name}");
